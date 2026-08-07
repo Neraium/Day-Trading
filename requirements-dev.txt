@@ -1,0 +1,3 @@
+-e ../Neraium-1.0/shared/neraium-intelligence
+-e .[dev]
+

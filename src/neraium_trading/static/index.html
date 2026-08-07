@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neraium Day Trading</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-lockup">
+      <div class="mark" aria-hidden="true">N</div>
+      <div><strong>Neraium</strong><span>Day Trading / behavioral intelligence</span></div>
+    </div>
+    <div class="topbar-meta">
+      <span id="datasetBadge" class="badge warning">Loading data…</span>
+      <span class="badge neutral">No execution</span>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="eyebrow">Watchlist</div>
+      <div id="watchlist" class="watchlist"></div>
+      <div class="principle-card">
+        <strong>Evidence boundary</strong>
+        <p>Similarity describes precedent. It does not predict recurrence or replace a trading decision.</p>
+      </div>
+    </aside>
+
+    <main>
+      <section class="replay-bar panel">
+        <div>
+          <div class="eyebrow">Historical replay</div>
+          <div class="control-row">
+            <label>Symbol<select id="symbolSelect"></select></label>
+            <label>Session<select id="dateSelect"></select></label>
+            <button id="back15" class="small-button">−15m</button>
+            <button id="back1" class="small-button">−1m</button>
+            <button id="forward1" class="small-button">+1m</button>
+            <button id="forward15" class="small-button">+15m</button>
+          </div>
+        </div>
+        <div class="replay-position">
+          <div><span id="replayTime">—</span><span id="replayIndex" class="muted"></span></div>
+          <input id="timeline" type="range" min="0" max="389" value="75" aria-label="Replay minute">
+        </div>
+      </section>
+
+      <div id="error" class="error hidden" role="alert"></div>
+
+      <section class="hero-grid">
+        <article class="panel state-panel">
+          <div class="section-heading">
+            <div><div class="eyebrow">What is happening now?</div><h1 id="stateTitle">Loading state…</h1></div>
+            <div id="stateReturn" class="hero-number">—</div>
+          </div>
+          <ul id="observedBehavior" class="plain-list"></ul>
+          <div id="relationshipChanges" class="change-strip"></div>
+        </article>
+        <article class="panel context-panel">
+          <div class="eyebrow">Current context</div>
+          <div id="contextMetrics" class="metric-grid"></div>
+          <div id="persistence" class="context-note"></div>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div><div class="eyebrow">Behavioral memory</div><h2>Comparable historical states</h2></div>
+          <div><span id="matchCount" class="count-pill">0 matches</span></div>
+        </div>
+        <p class="section-intro">Ranked by an inspectable, context-aware distance across time of day, price, VWAP, volume, volatility, gap, and broader-market behavior.</p>
+        <div id="matches" class="matches"></div>
+      </section>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div><div class="eyebrow">After the matched moment</div><h2>Historical outcome distributions</h2></div>
+          <span class="badge neutral">Observation, not forecast</span>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>Window</th><th>Examples</th><th>Median return</th><th>Range</th><th>Median MFE</th><th>Median MAE</th><th>Positive / negative</th></tr></thead><tbody id="outcomes"></tbody></table></div>
+      </section>
+
+      <section class="evidence-grid">
+        <article class="panel">
+          <div class="section-heading"><div><div class="eyebrow">The record</div><h2>Evidence Package</h2></div><button id="persistEvidence" class="primary-button">Preserve package</button></div>
+          <div id="evidenceSummary"></div>
+        </article>
+        <article class="panel boundary-panel">
+          <div class="eyebrow">Uncertainty & boundaries</div>
+          <h2>What remains unknown</h2>
+          <div id="unknowns"></div>
+          <h3>Limitations</h3>
+          <div id="limitations"></div>
+        </article>
+      </section>
+
+      <details class="panel raw-package">
+        <summary>Inspect serialized Evidence Package</summary>
+        <pre id="rawEvidence"></pre>
+      </details>
+      <p id="guardrail" class="guardrail"></p>
+    </main>
+  </div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
+
