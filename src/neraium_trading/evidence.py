@@ -56,7 +56,8 @@ class MarketEvidencePackageFactory:
             contradiction_count=len(contradicting),
             evidence_refs=evidence_refs,
         )
-        quality_level = (
+        quality_issues = list(state.data_quality_issues)
+        quality_level = ConfidenceLevel.low if quality_issues else (
             ConfidenceLevel.high if completeness >= 0.9 else ConfidenceLevel.medium if completeness >= 0.75 else ConfidenceLevel.low
         )
         confidence = {
@@ -64,7 +65,11 @@ class MarketEvidencePackageFactory:
             "data_quality_support": ConfidenceDimension(
                 level=quality_level,
                 score=round(completeness, 6),
-                reason="Completeness measures availability of configured state dimensions; it does not validate market truth or future direction.",
+                reason=(
+                    "Stored market-data quality limitations are present; feature completeness does not override missing or questionable source observations."
+                    if quality_issues
+                    else "Completeness measures availability of configured state dimensions; it does not validate market truth or future direction."
+                ),
                 method="configured_feature_completeness_v1",
                 evidence_refs=["ev-data-quality"],
             ),
@@ -115,7 +120,6 @@ class MarketEvidencePackageFactory:
                 reason="V1 has no news, earnings, options, order-flow, or economic-calendar feed.",
             ),
         ]
-        quality_issues = list(state.data_quality_issues)
         return self.assembler.assemble(
             domain="intraday_financial_markets",
             subject=state.symbol,

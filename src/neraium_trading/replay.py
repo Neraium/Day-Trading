@@ -7,7 +7,7 @@ import pandas as pd
 from .config import TradingConfig
 from .evidence import MarketEvidencePackageFactory
 from .memory import MarketBehavioralMemory
-from .models import ReplaySnapshot
+from .models import MarketBehavioralState, ReplaySnapshot
 from .outcomes import HistoricalOutcomeCalculator, summarize_outcomes
 from .state import MarketStateBuilder
 
@@ -23,12 +23,14 @@ class HistoricalReplayEngine:
         *,
         dataset_id: str,
         source_is_synthetic: bool,
+        historical_data_quality: str = "unknown",
     ) -> None:
         self.features = features.sort_values(["symbol", "timestamp"], kind="stable").reset_index(drop=True)
         self.memory = memory
         self.config = config
         self.dataset_id = dataset_id
         self.source_is_synthetic = source_is_synthetic
+        self.historical_data_quality = historical_data_quality
         self.state_builder = MarketStateBuilder()
         self.outcomes = HistoricalOutcomeCalculator(features, config.outcome_windows)
         self.evidence = MarketEvidencePackageFactory()
@@ -50,6 +52,7 @@ class HistoricalReplayEngine:
             previous=previous,
             source_is_synthetic=self.source_is_synthetic,
         )
+        state = self._with_historical_quality(state)
         retrieval = self.memory.retrieve(state)
         outcomes = [self.outcomes.for_match(match) for match in retrieval.matches]
         package = self.evidence.build(
@@ -89,6 +92,7 @@ class HistoricalReplayEngine:
             row = session.iloc[bounded]
             previous = session.iloc[bounded - 1] if bounded > 0 else None
             state = self.state_builder.build(row, previous=previous, source_is_synthetic=self.source_is_synthetic)
+            state = self._with_historical_quality(state)
             items.append(
                 {
                     "symbol": symbol,
@@ -109,6 +113,16 @@ class HistoricalReplayEngine:
             (self.features["symbol"] == symbol)
             & (self.features["session_date"] == session_date)
         ].sort_values("timestamp", kind="stable").reset_index(drop=True)
+
+    def _with_historical_quality(self, state: MarketBehavioralState) -> MarketBehavioralState:
+        if self.historical_data_quality not in {"limited", "rejected"}:
+            return state
+        issue = (
+            "Historical market-data validation is limited; missing sessions or intervals may reduce behavioral-memory support."
+            if self.historical_data_quality == "limited"
+            else "Historical market-data validation rejected part of the stored evidence."
+        )
+        return state.model_copy(update={"data_quality_issues": [*state.data_quality_issues, issue]})
 
 
 def _serialize_match(match: Any, outcome: dict[str, Any]) -> dict[str, Any]:
@@ -135,4 +149,3 @@ def _serialize_match(match: Any, outcome: dict[str, Any]) -> dict[str, Any]:
         "historical_outcomes": outcome,
         "non_causal_note": "This is a historical observation, not a prediction or trade instruction.",
     }
-

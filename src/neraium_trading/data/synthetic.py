@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import TradingConfig
+from .calendar import USEquityCalendar
 from .schema import validate_bars
 
 
@@ -50,12 +51,15 @@ def generate_synthetic_bars(
     price = {symbol: start_prices.get(symbol, 100.0) for symbol in symbols}
     rows: list[dict[str, object]] = []
     eastern = ZoneInfo(config.market_timezone)
+    calendar = USEquityCalendar()
     for day_index, session_date in enumerate(session_dates):
+        session_minutes = calendar.expected_minutes(session_date)
+        minute_count = len(session_minutes)
         regime = 0.000025 * np.sin(day_index / 4.0) + rng.normal(0.0, 0.000018)
         gap_market = rng.normal(0.0, 0.0035)
-        day_market = rng.normal(0.0, 0.00045, 390) + regime
-        day_growth = rng.normal(0.0, 0.00028, 390)
-        day_sector = rng.normal(0.0, 0.00032, 390)
+        day_market = rng.normal(0.0, 0.00045, minute_count) + regime
+        day_growth = rng.normal(0.0, 0.00028, minute_count)
+        day_sector = rng.normal(0.0, 0.00032, minute_count)
         # Recurring intraday motifs give the memory engine real structure to retrieve.
         motif = day_index % 6
         if motif in {1, 4}:
@@ -78,7 +82,7 @@ def generate_synthetic_bars(
                 "AAPL": 65_000,
                 "MSFT": 35_000,
             }.get(symbol, 25_000)
-            for minute in range(390):
+            for minute in range(minute_count):
                 idiosyncratic = rng.normal(0.0, 0.00034 + symbol_index * 0.000025)
                 minute_return = (
                     day_market[minute] * market_beta
@@ -96,7 +100,7 @@ def generate_synthetic_bars(
                 u_shape = 1.0 + 2.3 * abs(minute - 195) / 195
                 motif_volume = 1.7 if motif in {1, 4} and 45 <= minute < 105 else 1.0
                 volume = int(max(100, base_volume * u_shape * motif_volume * rng.lognormal(0.0, 0.22)))
-                local_timestamp = datetime.combine(session_date, time(9, 30), eastern) + timedelta(minutes=minute)
+                local_timestamp = session_minutes[minute].to_pydatetime()
                 rows.append(
                     {
                         "symbol": symbol,
@@ -106,6 +110,9 @@ def generate_synthetic_bars(
                         "low": round(low, 6),
                         "close": round(close_price, 6),
                         "volume": volume,
+                        "source": "synthetic",
+                        "adjustment_status": "unknown",
+                        "data_kind": "synthetic",
                     }
                 )
                 last_close = close_price
@@ -115,16 +122,11 @@ def generate_synthetic_bars(
 
 
 def _trading_dates(start: str, sessions: int) -> list[date]:
-    holidays = {
-        date(2024, 1, 15),
-        date(2024, 2, 19),
-        date(2024, 3, 29),
-    }
-    dates: list[date] = []
+    calendar = USEquityCalendar()
     cursor = date.fromisoformat(start)
-    while len(dates) < sessions:
-        if cursor.weekday() < 5 and cursor not in holidays:
-            dates.append(cursor)
-        cursor += timedelta(days=1)
-    return dates
-
+    horizon = cursor + timedelta(days=max(30, sessions * 3))
+    available = calendar.sessions(cursor, horizon)
+    while len(available) < sessions:
+        horizon += timedelta(days=sessions * 2)
+        available = calendar.sessions(cursor, horizon)
+    return [date.fromisoformat(value) for value in available[:sessions]]

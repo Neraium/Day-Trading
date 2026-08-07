@@ -8,12 +8,33 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _symbols_from_environment(name: str, defaults: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.getenv(name)
+    if not raw:
+        return defaults
+    return tuple(dict.fromkeys(value.strip().upper() for value in raw.split(",") if value.strip()))
+
+
 @dataclass(frozen=True)
 class TradingConfig:
     data_dir: Path = field(
         default_factory=lambda: Path(os.getenv("NERAIUM_TRADING_DATA_DIR", PROJECT_ROOT / "data"))
     )
-    watchlist: tuple[str, ...] = ("NVDA", "AAPL", "MSFT")
+    watchlist: tuple[str, ...] = field(
+        default_factory=lambda: _symbols_from_environment(
+            "NERAIUM_TRADING_WATCHLIST",
+            ("NVDA", "AAPL", "MSFT"),
+        )
+    )
+    historical_universe: tuple[str, ...] = field(
+        default_factory=lambda: _symbols_from_environment(
+            "NERAIUM_TRADING_UNIVERSE",
+            (
+                "SPY", "QQQ", "IWM", "DIA", "AAPL", "MSFT", "NVDA", "AMD",
+                "AMZN", "META", "GOOGL", "TSLA", "SMH", "XLK", "XLY", "XLC",
+            ),
+        )
+    )
     broad_market_symbol: str = "SPY"
     growth_market_symbol: str = "QQQ"
     context_symbols: tuple[str, ...] = ("SPY", "QQQ", "SMH", "XLK")
@@ -22,6 +43,11 @@ class TradingConfig:
             "NVDA": "SMH",
             "AAPL": "XLK",
             "MSFT": "XLK",
+            "AMD": "SMH",
+            "AMZN": "XLY",
+            "META": "XLC",
+            "GOOGL": "XLC",
+            "TSLA": "XLY",
         }
     )
     market_timezone: str = "America/New_York"
@@ -34,6 +60,11 @@ class TradingConfig:
 
     @property
     def all_symbols(self) -> tuple[str, ...]:
+        active_sectors = tuple(
+            self.sector_by_symbol[symbol]
+            for symbol in self.watchlist
+            if symbol in self.sector_by_symbol
+        )
         return tuple(
             dict.fromkeys(
                 (
@@ -41,7 +72,7 @@ class TradingConfig:
                     self.broad_market_symbol,
                     self.growth_market_symbol,
                     *self.context_symbols,
-                    *self.sector_by_symbol.values(),
+                    *active_sectors,
                 )
             )
         )

@@ -88,3 +88,29 @@ def test_future_bars_do_not_change_features_at_as_of_timestamp(feature_fixture) 
     for column in columns:
         assert changed_current[column] == pytest.approx(current[column], nan_ok=True), column
 
+
+def test_incremental_features_match_full_causal_history(feature_fixture) -> None:
+    config, bars, full = feature_fixture
+    dates = sorted(full["session_date"].unique())
+    changed_session = dates[-2]
+    changed_open = pd.Timestamp(changed_session, tz=config.market_timezone)
+    prior_bars = bars[bars["timestamp"] < changed_open]
+    changed_bars = bars[bars["timestamp"] >= changed_open]
+    engine = IntradayFeatureEngine(config)
+    prior_features = engine.transform(prior_bars)
+    incremental = engine.transform_incremental(changed_bars, historical_features=prior_features)
+    expected = full[full["session_date"] >= changed_session].reset_index(drop=True)
+    columns = [
+        "vwap",
+        "relative_volume",
+        "previous_day_close",
+        "gap_from_previous_close",
+        "spy_relative_performance",
+        "qqq_relative_performance",
+        "sector_relative_performance",
+    ]
+    assert len(incremental) == len(expected)
+    for column in columns:
+        assert incremental[column].to_numpy(dtype=float) == pytest.approx(
+            expected[column].to_numpy(dtype=float), nan_ok=True
+        )

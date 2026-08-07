@@ -6,6 +6,7 @@ import pytest
 
 from neraium_trading.data.providers import HistoricalFileProvider, MarketDataProvider
 from neraium_trading.data.schema import MarketDataValidationError, validate_bars
+from neraium_trading.config import TradingConfig
 
 
 def bars() -> pd.DataFrame:
@@ -62,3 +63,7 @@ def test_historical_csv_provider_implements_provider_boundary(tmp_path) -> None:
     result = provider.load_bars()
     assert result["symbol"].unique().tolist() == ["NVDA"]
 
+
+def test_configurable_historical_universe_has_liquid_equities_and_context() -> None:
+    required = {"SPY", "QQQ", "AAPL", "MSFT", "NVDA", "AMD", "AMZN", "META", "GOOGL", "TSLA"}
+    assert required <= set(TradingConfig().historical_universe)

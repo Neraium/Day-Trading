@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Sequence
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from neraium_intelligence import (
     FeatureSpec,
@@ -54,6 +56,44 @@ class ParquetBehavioralMemoryRepository:
         self._frame: pd.DataFrame | None = None
 
     def build_from_features(self, features: pd.DataFrame, *, sample_minutes: int = 5) -> None:
+        sampled = self._sample_features(features, sample_minutes=sample_minutes)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        sampled.to_parquet(self.path, index=False)
+        self._frame = sampled
+
+    def upsert_from_features(self, features: pd.DataFrame, *, sample_minutes: int = 5) -> None:
+        sampled = self._sample_features(features, sample_minutes=sample_minutes)
+        current = self.frame
+        updated = pd.concat([current, sampled], ignore_index=True)
+        updated = updated.drop_duplicates(["symbol", "timestamp"], keep="last")
+        updated = updated.sort_values(["symbol", "timestamp"], kind="stable").reset_index(drop=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        updated.to_parquet(self.path, index=False, compression="zstd")
+        self._frame = updated
+
+    def build_from_feature_batches(self, batches, *, sample_minutes: int = 5) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp.parquet")
+        writer: pq.ParquetWriter | None = None
+        try:
+            for features in batches:
+                sampled = self._sample_features(features, sample_minutes=sample_minutes)
+                if sampled.empty:
+                    continue
+                table = pa.Table.from_pandas(sampled, preserve_index=False)
+                if writer is None:
+                    writer = pq.ParquetWriter(temporary, table.schema, compression="zstd")
+                writer.write_table(table)
+        finally:
+            if writer is not None:
+                writer.close()
+        if writer is None:
+            raise ValueError("feature batches contained no memory samples")
+        temporary.replace(self.path)
+        self._frame = None
+
+    @staticmethod
+    def _sample_features(features: pd.DataFrame, *, sample_minutes: int) -> pd.DataFrame:
         sampled = features[
             (features["minute_of_session"] >= 15)
             & (features["minute_of_session"] % max(1, sample_minutes) == 0)
@@ -68,10 +108,7 @@ class ParquetBehavioralMemoryRepository:
             "opening_range_low",
             *MEMORY_FEATURE_COLUMNS,
         ]
-        sampled = sampled.loc[:, list(dict.fromkeys(keep))]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        sampled.to_parquet(self.path, index=False)
-        self._frame = sampled
+        return sampled.loc[:, list(dict.fromkeys(keep))]
 
     def append(self, records: Sequence[MemoryRecord]) -> None:
         rows = [
@@ -173,4 +210,3 @@ class MarketBehavioralMemory:
 
 def _number(value: object) -> float | None:
     return None if value is None or pd.isna(value) else float(value)
-

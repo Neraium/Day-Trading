@@ -37,7 +37,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         if bootstrap_on_startup:
-            runtime.bootstrap_demo()
+            if not runtime.store.bars_exist():
+                runtime.bootstrap_demo()
+            elif not runtime.store.exists():
+                runtime.rebuild_features(full=True)
         yield
 
     application = FastAPI(
@@ -71,6 +74,7 @@ def create_app(
         metadata = runtime.store.read_metadata()
         return {
             "watchlist": runtime.config.watchlist,
+            "historical_universe": runtime.config.historical_universe,
             "context_symbols": runtime.config.context_symbols,
             "broad_market_symbol": runtime.config.broad_market_symbol,
             "growth_market_symbol": runtime.config.growth_market_symbol,
