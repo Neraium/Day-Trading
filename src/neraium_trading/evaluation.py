@@ -15,6 +15,7 @@ from .outcomes import (
     OUTCOME_COMPARISON_METRICS,
     OUTCOME_HORIZONS,
     compare_outcome_groups,
+    summarize_outcomes,
 )
 from .replay import HistoricalReplayEngine
 
@@ -130,6 +131,7 @@ class RetrievalEvaluator:
                 retrieved_outcomes,
                 control_outcomes,
             )
+            retrieved_outcome_summary = summarize_outcomes(retrieved_outcomes)
             session_retrieved_outcomes.extend(retrieved_outcomes)
             session_control_outcomes.extend(control_outcomes)
             session_control_selections.extend(outcome_control_selections)
@@ -199,6 +201,13 @@ class RetrievalEvaluator:
                             "retrieval and pairwise session-time control matching; they are not "
                             "similarity inputs, forecasts, or tuning objectives."
                         ),
+                    },
+                    "directional_consensus": {
+                        horizon: _directional_consensus(
+                            retrieved_outcome_summary.get(horizon, {}),
+                            retrieved_match_count=len(retrieved),
+                        )
+                        for horizon in OUTCOME_HORIZONS
                     },
                     "weak_match_count": sum(value < 0.45 for value in retrieved_similarities),
                     "insufficient_evidence": not retrieved,
@@ -620,6 +629,23 @@ def _distribution(values: Sequence[float | int | None]) -> dict[str, float | int
         "median": float(np.percentile(finite, 50)),
         "p75": float(np.percentile(finite, 75)),
         "maximum": float(np.max(finite)),
+    }
+
+
+def _directional_consensus(
+    summary: dict[str, Any],
+    *,
+    retrieved_match_count: int,
+) -> dict[str, Any]:
+    return {
+        "retrieved_match_count": retrieved_match_count,
+        "available_retrieved_outcome_count": int(summary.get("sample_count", 0)),
+        "positive_forward_return_fraction": summary.get("positive_return_frequency"),
+        "mean_retrieved_forward_return": summary.get("forward_return_mean"),
+        "non_predictive_note": (
+            "This is the observed positive-return fraction within retrieved historical matches, "
+            "not a forecast for the replay timestamp."
+        ),
     }
 
 

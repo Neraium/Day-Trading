@@ -304,6 +304,7 @@ def summarize_outcomes(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
         adverse = [float(window["maximum_adverse_movement"]) for window in windows if window.get("maximum_adverse_movement") is not None]
         summary[label] = {
             "sample_count": len(returns),
+            "forward_return_mean": float(np.mean(returns)) if returns else None,
             "forward_return_median": _median(returns),
             "forward_return_min": min(returns) if returns else None,
             "forward_return_max": max(returns) if returns else None,
@@ -311,6 +312,9 @@ def summarize_outcomes(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
             "maximum_adverse_median": _median(adverse),
             "positive_count": sum(value > 0 for value in returns),
             "negative_count": sum(value < 0 for value in returns),
+            "positive_return_frequency": (
+                sum(value > 0 for value in returns) / len(returns) if returns else None
+            ),
             "interpretation": "Descriptive distribution across retrieved history; not a forecast.",
         }
     return summary
@@ -347,7 +351,11 @@ def compare_outcome_groups(
             "differences": {
                 "direction": "retrieved_minus_outcome_control",
                 **{
-                    metric: _metric_difference(retrieved[metric], outcome_control[metric])
+                    metric: (
+                        paired["paired_comparable_count"]
+                        if metric == "observation_count"
+                        else _metric_difference(retrieved[metric], outcome_control[metric])
+                    )
                     for metric in OUTCOME_COMPARISON_METRICS
                 },
                 "paired_forward_return_distribution": _paired_difference_distribution(

@@ -72,6 +72,19 @@ def parser() -> argparse.ArgumentParser:
         default=30,
         help="Sample every N replay minutes; retrieval diagnostics support 5, 15, and 30 (default: 30).",
     )
+    evaluate_batch = commands.add_parser(
+        "evaluate-batch",
+        help="Compactly aggregate historical-outcome diagnostics across symbols and sessions.",
+    )
+    evaluate_batch.add_argument("--symbols", nargs="+", required=True)
+    evaluate_batch.add_argument("--start", required=True, help="Inclusive date (YYYY-MM-DD).")
+    evaluate_batch.add_argument("--end", required=True, help="Inclusive date (YYYY-MM-DD).")
+    evaluate_batch.add_argument(
+        "--step",
+        type=int,
+        default=15,
+        help="Sample every N replay minutes (default: 15).",
+    )
     return root
 
 
@@ -146,6 +159,13 @@ def _execute(args: argparse.Namespace, service: NeraiumTradingService) -> dict[s
         return service.rebuild_features(start_date=args.start, full=args.full)
     if args.command == "evaluate":
         return service.evaluator().evaluate(args.symbol, args.session_date, step=args.step)
+    if args.command == "evaluate-batch":
+        return service.batch_evaluator().evaluate(
+            args.symbols,
+            args.start,
+            args.end,
+            step=args.step,
+        )
     if args.command == "serve":
         import uvicorn
 

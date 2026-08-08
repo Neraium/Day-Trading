@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .batch_evaluation import BatchRetrievalEvaluator
 from .config import TradingConfig
 from .data.calendar import USEquityCalendar
 from .data.ingestion import HistoricalDataIngestor
@@ -330,6 +331,9 @@ class NeraiumTradingService:
 
     def evaluator(self) -> RetrievalEvaluator:
         return RetrievalEvaluator(self.replay_engine())
+
+    def batch_evaluator(self) -> BatchRetrievalEvaluator:
+        return BatchRetrievalEvaluator(self.evaluator(), calendar=self.calendar)
 
     def _process_full(
         self,
