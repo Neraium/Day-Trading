@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 import numpy as np
 
@@ -12,6 +12,9 @@ from .outcomes import OUTCOME_HORIZONS
 
 class SessionEvaluator(Protocol):
     def evaluate(self, symbol: str, session_date: str, *, step: int = 15) -> dict[str, Any]: ...
+
+
+ProgressCallback = Callable[[dict[str, object]], None]
 
 
 @dataclass
@@ -66,6 +69,7 @@ class BatchRetrievalEvaluator:
         end_date: str | date,
         *,
         step: int = 15,
+        progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         normalized_symbols = tuple(
             dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip())
@@ -78,6 +82,9 @@ class BatchRetrievalEvaluator:
             raise ValueError("start date must be on or before end date")
 
         sessions = self.calendar.sessions(start, end)
+        total_pairs = len(normalized_symbols) * len(sessions)
+        if progress is not None:
+            progress({"event": "start", "total": total_pairs})
         sampling_step = max(1, int(step))
         overall = _ScopeAccumulator()
         by_symbol = {symbol: _ScopeAccumulator() for symbol in normalized_symbols}
@@ -104,12 +111,34 @@ class BatchRetrievalEvaluator:
                             "message": str(exc),
                         }
                     )
+                    if progress is not None:
+                        progress(
+                            {
+                                "event": "pair",
+                                "completed": overall.sessions_attempted,
+                                "total": total_pairs,
+                                "symbol": symbol,
+                                "session_date": session_date,
+                                "status": "failed",
+                            }
+                        )
                     continue
 
                 overall.sessions_completed += 1
                 symbol_scope.sessions_completed += 1
                 _accumulate_report(overall, report)
                 _accumulate_report(symbol_scope, report)
+                if progress is not None:
+                    progress(
+                        {
+                            "event": "pair",
+                            "completed": overall.sessions_attempted,
+                            "total": total_pairs,
+                            "symbol": symbol,
+                            "session_date": session_date,
+                            "status": "completed",
+                        }
+                    )
 
         return {
             "evaluation_method": "batch-historical-outcome-discrimination-v1",

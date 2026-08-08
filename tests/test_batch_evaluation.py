@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 import pytest
 
 from neraium_trading.batch_evaluation import BatchRetrievalEvaluator
-from neraium_trading.cli import parser
+from neraium_trading.cli import main, parser
 from neraium_trading.evaluation import RETRIEVED_NEIGHBORHOOD_SIZE
 from neraium_trading.outcomes import OUTCOME_HORIZONS, compare_outcome_groups
 
@@ -62,10 +64,17 @@ def test_batch_aggregation_and_directional_consensus_are_deterministic() -> None
     evaluator = _Evaluator(reports)
     batch = BatchRetrievalEvaluator(evaluator, calendar=_Calendar(sessions))
 
+    progress_events: list[dict[str, object]] = []
     first = batch.evaluate(["nvda", "NVDA"], sessions[0], sessions[-1])
-    second = batch.evaluate(["nvda", "NVDA"], sessions[0], sessions[-1])
+    second = batch.evaluate(
+        ["nvda", "NVDA"],
+        sessions[0],
+        sessions[-1],
+        progress=progress_events.append,
+    )
 
     assert first == second
+    assert progress_events[0] == {"event": "start", "total": 2}
     assert first["sample_step_minutes"] == 15
     assert first["symbols"] == ["NVDA"]
     assert first["symbol_session_pairs_attempted"] == 2
@@ -132,6 +141,80 @@ def test_batch_records_failed_session_and_continues() -> None:
     ]
     assert result["horizons"]["15m"]["sessions_completed"] == 2
     assert result["per_symbol"]["AMD"]["failed_sessions"] == 1
+
+
+def test_batch_progress_increments_after_failures() -> None:
+    sessions = ["2026-06-01", "2026-06-02"]
+    evaluator = _Evaluator(
+        {
+            ("AMD", sessions[0]): ValueError("missing replay bars"),
+            ("AMD", sessions[1]): _session_report(difference=0.03),
+        }
+    )
+    progress_events: list[dict[str, object]] = []
+
+    BatchRetrievalEvaluator(evaluator, calendar=_Calendar(sessions)).evaluate(
+        ["AMD"],
+        sessions[0],
+        sessions[-1],
+        progress=progress_events.append,
+    )
+
+    pair_events = [event for event in progress_events if event["event"] == "pair"]
+    assert [event["completed"] for event in pair_events] == [1, 2]
+    assert [event["status"] for event in pair_events] == ["failed", "completed"]
+
+
+def test_evaluate_batch_cli_keeps_json_on_stdout_and_progress_on_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sessions = ["2026-06-05", "2026-06-08"]
+    batch = BatchRetrievalEvaluator(
+        _Evaluator(
+            {
+                ("NVDA", sessions[0]): ValueError("missing replay bars"),
+                ("NVDA", sessions[1]): _session_report(difference=0.01),
+            }
+        ),
+        calendar=_Calendar(sessions),
+    )
+
+    class Service:
+        def __init__(self, config: object) -> None:
+            pass
+
+        def batch_evaluator(self) -> BatchRetrievalEvaluator:
+            return batch
+
+    monkeypatch.setattr("neraium_trading.cli.NeraiumTradingService", Service)
+
+    main(
+        [
+            "evaluate-batch",
+            "--symbols",
+            "NVDA",
+            "--start",
+            "2026-06-05",
+            "--end",
+            "2026-06-08",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    output = json.loads(captured.out)
+    progress_lines = captured.err.splitlines()
+
+    assert output["symbol_session_pairs_attempted"] == 2
+    assert "[1/2]" not in captured.out
+    assert len(progress_lines) == 2
+    assert re.fullmatch(
+        r"\[1/2\] NVDA 2026-06-05 \| failed \| 50\.0% \| "
+        r"elapsed \d{2}:\d{2}:\d{2} \| ETA \d{2}:\d{2}:\d{2}",
+        progress_lines[0],
+    )
+    assert "[2/2] NVDA 2026-06-08 | completed | 100.0%" in progress_lines[1]
+    assert progress_lines[1].endswith("ETA 00:00:00")
 
 
 def test_evaluate_batch_cli_accepts_symbol_list_and_defaults_to_step_15() -> None:

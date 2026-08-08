@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import time
+from typing import Callable, TextIO
 
 from .config import TradingConfig
 from .data.providers import ProviderError
@@ -165,6 +167,7 @@ def _execute(args: argparse.Namespace, service: NeraiumTradingService) -> dict[s
             args.start,
             args.end,
             step=args.step,
+            progress=_BatchProgress(),
         )
     if args.command == "serve":
         import uvicorn
@@ -188,6 +191,47 @@ def _progress(event: dict[str, object]) -> None:
         )
     elif event.get("event") == "complete":
         print(f"[{event.get('symbol')}] download complete", file=sys.stderr, flush=True)
+
+
+class _BatchProgress:
+    def __init__(
+        self,
+        *,
+        stream: TextIO | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.stream = stream if stream is not None else sys.stderr
+        self.clock = clock or time.monotonic
+        self.started_at: float | None = None
+
+    def __call__(self, event: dict[str, object]) -> None:
+        if event.get("event") == "start":
+            self.started_at = self.clock()
+            return
+        if event.get("event") != "pair":
+            return
+
+        now = self.clock()
+        started_at = self.started_at if self.started_at is not None else now
+        elapsed = max(0.0, now - started_at)
+        completed = int(event["completed"])
+        total = int(event["total"])
+        percentage = 100.0 * completed / total
+        eta = elapsed * (total - completed) / completed
+        print(
+            f"[{completed}/{total}] {event['symbol']} {event['session_date']} | "
+            f"{event['status']} | {percentage:.1f}% | elapsed {_duration(elapsed)} | "
+            f"ETA {_duration(eta)}",
+            file=self.stream,
+            flush=True,
+        )
+
+
+def _duration(seconds: float) -> str:
+    total_seconds = max(0, int(seconds))
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
 if __name__ == "__main__":
