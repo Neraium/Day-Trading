@@ -44,15 +44,7 @@ class HistoricalReplayEngine:
         session = self._session(symbol, session_date)
         if session.empty:
             raise ValueError(f"no replay data for {symbol} on {session_date}")
-        bounded_index = max(0, min(int(index), len(session) - 1))
-        row = session.iloc[bounded_index]
-        previous = session.iloc[bounded_index - 1] if bounded_index > 0 else None
-        state = self.state_builder.build(
-            row,
-            previous=previous,
-            source_is_synthetic=self.source_is_synthetic,
-        )
-        state = self._with_historical_quality(state)
+        bounded_index, state = self._state_from_session(session, index)
         retrieval = self.memory.retrieve(state)
         outcomes = [self.outcomes.for_match(match) for match in retrieval.matches]
         package = self.evidence.build(
@@ -80,6 +72,16 @@ class HistoricalReplayEngine:
                 "before the replay session; outcome windows are read only for those completed historical matches."
             ),
         )
+
+    def state_at(self, symbol: str, session_date: str, index: int) -> MarketBehavioralState:
+        """Build a replay state without retrieving matches or reading outcomes."""
+
+        symbol = symbol.upper()
+        session = self._session(symbol, session_date)
+        if session.empty:
+            raise ValueError(f"no replay data for {symbol} on {session_date}")
+        _, state = self._state_from_session(session, index)
+        return state
 
     def watchlist(self, session_date: str, index: int) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -113,6 +115,21 @@ class HistoricalReplayEngine:
             (self.features["symbol"] == symbol)
             & (self.features["session_date"] == session_date)
         ].sort_values("timestamp", kind="stable").reset_index(drop=True)
+
+    def _state_from_session(
+        self,
+        session: pd.DataFrame,
+        index: int,
+    ) -> tuple[int, MarketBehavioralState]:
+        bounded_index = max(0, min(int(index), len(session) - 1))
+        row = session.iloc[bounded_index]
+        previous = session.iloc[bounded_index - 1] if bounded_index > 0 else None
+        state = self.state_builder.build(
+            row,
+            previous=previous,
+            source_is_synthetic=self.source_is_synthetic,
+        )
+        return bounded_index, self._with_historical_quality(state)
 
     def _with_historical_quality(self, state: MarketBehavioralState) -> MarketBehavioralState:
         if self.historical_data_quality not in {"limited", "rejected"}:

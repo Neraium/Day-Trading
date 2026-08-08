@@ -60,10 +60,18 @@ def parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--reload", action="store_true")
-    evaluate = commands.add_parser("evaluate", help="Evaluate retrieval behavior in a replay session.")
+    evaluate = commands.add_parser(
+        "evaluate",
+        help="Evaluate retrieval and historical-outcome discrimination in a replay session.",
+    )
     evaluate.add_argument("symbol")
     evaluate.add_argument("session_date")
-    evaluate.add_argument("--step", type=int, default=30)
+    evaluate.add_argument(
+        "--step",
+        type=int,
+        default=30,
+        help="Sample every N replay minutes; retrieval diagnostics support 5, 15, and 30 (default: 30).",
+    )
     return root
 
 

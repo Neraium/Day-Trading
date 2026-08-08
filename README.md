@@ -190,6 +190,22 @@ Incremental relative-volume statistics take only stored feature rows before the 
 
 Five years remains chronological behavioral memory—recent behavior, older behavior, comparable conditions, and observed states remain separate observations. It is not reduced to one five-year average.
 
+## Retrieval-discrimination evaluation
+
+The evaluator measures whether the unchanged production retrieval engine separates close historical analogs from ordinary eligible history. At each sampled replay state it records the production top-18 neighborhood, compares it with a deterministic hash-sampled baseline of 18 records from the exact same eligible universe, and summarizes the full eligible similarity distribution. The report includes mean/strongest similarity, absolute and relative mean lift, percentile ranks, candidate-pool size, and consecutive-neighborhood Jaccard stability.
+
+Historical outcome discrimination uses a separate control; the original random baseline above remains unchanged and is used only for similarity lift and percentile diagnostics. After production retrieval is finalized, each retrieved state is paired deterministically with a non-retrieved eligible state from the same symbol and minute since open. If no unused exact-minute control exists, matching widens in fixed steps to +/-5, +/-10, and then +/-15 minutes. Controls remain strictly before the replay session and must preserve every official fixed-horizon opportunity available to the retrieved state. Reports include the matching method, tolerance, candidate-pool size, and unmatched count.
+
+For each historical 5m, 15m, 30m, 60m, and remainder-of-session horizon, return statistics use only pairs where both required endpoints exist. The report separately shows retrieved/control availability, paired and excluded counts with reasons, return mean/median/quartiles/positive frequency, path-complete MFE/MAE, and retrieved-minus-control differences. Missing interior bars do not invalidate an endpoint return; they reduce reported path coverage and remove that pair only from path-dependent excursion statistics. A remainder-of-session return likewise remains valid when the final official regular-session observation exists. Outcomes never participate in production candidate eligibility, similarity scoring, ranking, or either baseline's selection, and they are not used to tune the model.
+
+```bash
+neraium-trading evaluate NVDA 2026-08-07 --step 5
+neraium-trading evaluate NVDA 2026-08-07 --step 15
+neraium-trading evaluate NVDA 2026-08-07 --step 30
+```
+
+The seed is fixed and reported, so repeated runs over identical data are reproducible. Both retrieved and random records must be same-symbol production-eligible states strictly before the replay session; an invalid candidate universe stops evaluation rather than allowing leakage. These diagnostics are explicitly non-predictive: historical returns are described only as an evaluation target, never as a forecast, profit claim, trade signal, or optimization objective. They do not tune similarity weights or thresholds.
+
 ## Synthetic mode and application
 
 Synthetic mode remains deterministic for demos and CI:

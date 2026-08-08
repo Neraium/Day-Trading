@@ -78,6 +78,11 @@ class MarketBehavioralState(StrictModel):
 class OutcomeWindow(StrictModel):
     window: str
     available: bool
+    forward_return_complete: bool = False
+    excursion_path_complete: bool = False
+    path_observation_count: int = 0
+    path_expected_observation_count: int = 0
+    path_coverage: float | None = None
     forward_return: float | None = None
     maximum_favorable_movement: float | None = None
     maximum_adverse_movement: float | None = None
@@ -101,4 +106,3 @@ class ReplaySnapshot(StrictModel):
     outcome_summary: dict[str, Any]
     evidence_package: dict[str, Any]
     replay_guardrail: str
-

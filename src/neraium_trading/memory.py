@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
@@ -46,6 +47,16 @@ MARKET_FEATURE_SPECS = [
     FeatureSpec(name="directional_persistence_5m", weight=0.02, scale=0.5, label="movement persistence"),
     FeatureSpec(name="above_vwap_ratio_5m", weight=0.03, scale=0.5, label="VWAP relationship persistence"),
 ]
+
+
+@dataclass(frozen=True)
+class RetrievalDiagnosticResult:
+    """Production retrieval plus the scored universe used for evaluation."""
+
+    retrieval: SimilarityResult
+    query: MemoryQuery
+    candidates: list[MemoryRecord]
+    comparable_matches: list[MemoryMatch]
 
 
 class ParquetBehavioralMemoryRepository:
@@ -186,15 +197,51 @@ class MarketBehavioralMemory:
 
     def retrieve(self, state: MarketBehavioralState, *, limit: int | None = None) -> SimilarityResult:
         requested = limit or self.config.match_limit
-        query = MemoryQuery(
+        query = self._query(state)
+        candidates = self.repository.candidates_for(state)
+        broad = self.similarity.retrieve(query, candidates, limit=max(requested * 5, requested))
+        return self._diversify(broad, requested)
+
+    def diagnostic_retrieval(
+        self,
+        state: MarketBehavioralState,
+        *,
+        limit: int = 18,
+    ) -> RetrievalDiagnosticResult:
+        """Expose retrieval's full scored candidate universe without changing ranking.
+
+        The shared engine already compares every eligible candidate before sorting and
+        applying its result limit. Asking it to retain the complete result therefore
+        provides the exact distribution without a second similarity implementation.
+        The production broad-result limit and session-diversification step are then
+        applied unchanged to produce the recorded neighborhood.
+        """
+
+        requested = max(0, int(limit))
+        query = self._query(state)
+        candidates = self.repository.candidates_for(state)
+        full = self.similarity.retrieve(query, candidates, limit=len(candidates))
+        broad_limit = max(requested * 5, requested)
+        broad = full.model_copy(update={"matches": full.matches[:broad_limit]})
+        return RetrievalDiagnosticResult(
+            retrieval=self._diversify(broad, requested),
+            query=query,
+            candidates=candidates,
+            comparable_matches=full.matches,
+        )
+
+    @staticmethod
+    def _query(state: MarketBehavioralState) -> MemoryQuery:
+        return MemoryQuery(
             subject=state.symbol,
             observed_at=state.timestamp,
             session_key=state.session_date,
             features=state.memory_features,
             context={"time_of_day": state.time_of_day},
         )
-        candidates = self.repository.candidates_for(state)
-        broad = self.similarity.retrieve(query, candidates, limit=max(requested * 5, requested))
+
+    @staticmethod
+    def _diversify(broad: SimilarityResult, requested: int) -> SimilarityResult:
         # A range of dates is more informative than many adjacent states from one day.
         diverse: list[MemoryMatch] = []
         seen_sessions: set[str | None] = set()
