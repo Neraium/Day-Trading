@@ -45,5 +45,5 @@ def test_evaluation_reports_retrieval_quality_not_profit(demo_service) -> None:
     result = demo_service.evaluator().evaluate("NVDA", date, step=120)
     assert result["sampled_timestamps"] == 4
     assert "profit" not in result
-    assert "not profitability" in result["non_objective"]
+    assert "profitability claim" in result["non_objective"]
     assert "mean_match_stability" in result

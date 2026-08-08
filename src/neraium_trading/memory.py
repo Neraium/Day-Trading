@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -59,18 +60,30 @@ class RetrievalDiagnosticResult:
     comparable_matches: list[MemoryMatch]
 
 
+@dataclass(frozen=True)
+class _CandidateIndex:
+    """Reusable, frame-order-preserving metadata for one symbol."""
+
+    timestamp_nanoseconds: np.ndarray
+    session_dates: np.ndarray
+    minutes_since_open: np.ndarray
+    records: tuple[MemoryRecord, ...]
+
+
 class ParquetBehavioralMemoryRepository:
     """Persistent market-state memory; the shared engine owns comparison logic."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._frame: pd.DataFrame | None = None
+        self._candidate_indexes: dict[str, _CandidateIndex] = {}
 
     def build_from_features(self, features: pd.DataFrame, *, sample_minutes: int = 5) -> None:
         sampled = self._sample_features(features, sample_minutes=sample_minutes)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         sampled.to_parquet(self.path, index=False)
         self._frame = sampled
+        self._candidate_indexes.clear()
 
     def upsert_from_features(self, features: pd.DataFrame, *, sample_minutes: int = 5) -> None:
         sampled = self._sample_features(features, sample_minutes=sample_minutes)
@@ -81,6 +94,7 @@ class ParquetBehavioralMemoryRepository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         updated.to_parquet(self.path, index=False, compression="zstd")
         self._frame = updated
+        self._candidate_indexes.clear()
 
     def build_from_feature_batches(self, batches, *, sample_minutes: int = 5) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +116,7 @@ class ParquetBehavioralMemoryRepository:
             raise ValueError("feature batches contained no memory samples")
         temporary.replace(self.path)
         self._frame = None
+        self._candidate_indexes.clear()
 
     @staticmethod
     def _sample_features(features: pd.DataFrame, *, sample_minutes: int) -> pd.DataFrame:
@@ -138,6 +153,7 @@ class ParquetBehavioralMemoryRepository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         updated.to_parquet(self.path, index=False)
         self._frame = updated
+        self._candidate_indexes.clear()
 
     def before(self, observed_at: datetime, *, subject: str | None = None) -> list[MemoryRecord]:
         frame = self.frame
@@ -158,15 +174,79 @@ class ParquetBehavioralMemoryRepository:
         return self._frame
 
     def candidates_for(self, state: MarketBehavioralState, *, time_tolerance: int = 60) -> list[MemoryRecord]:
-        frame = self.frame
         timestamp = pd.Timestamp(state.timestamp)
-        eligible = frame[
-            (frame["symbol"] == state.symbol)
-            & (frame["timestamp"] < timestamp)
-            & (frame["session_date"] != state.session_date)
-            & ((frame["minute_of_session"] - state.minutes_since_open).abs() <= time_tolerance)
-        ]
-        return [self._record(row) for _, row in eligible.iterrows()]
+        timestamp = (
+            timestamp.tz_localize("UTC")
+            if timestamp.tzinfo is None
+            else timestamp.tz_convert("UTC")
+        )
+        index = self._candidate_index(state.symbol)
+        eligible = (
+            (index.timestamp_nanoseconds < timestamp.value)
+            & (index.session_dates != state.session_date)
+            & (
+                np.abs(index.minutes_since_open - state.minutes_since_open)
+                <= time_tolerance
+            )
+        )
+        return [index.records[position] for position in np.flatnonzero(eligible)]
+
+    def _candidate_index(self, symbol: str) -> _CandidateIndex:
+        cached = self._candidate_indexes.get(symbol)
+        if cached is not None:
+            return cached
+        frame = self.frame
+        symbol_frame = frame[frame["symbol"] == symbol]
+        cached = _CandidateIndex(
+            timestamp_nanoseconds=pd.DatetimeIndex(symbol_frame["timestamp"])
+            .as_unit("ns")
+            .asi8,
+            session_dates=symbol_frame["session_date"].to_numpy(copy=False),
+            minutes_since_open=pd.to_numeric(
+                symbol_frame["minute_of_session"], errors="coerce"
+            ).to_numpy(dtype=float),
+            records=tuple(self._records(symbol_frame)),
+        )
+        self._candidate_indexes[symbol] = cached
+        return cached
+
+    @staticmethod
+    def _records(frame: pd.DataFrame):
+        """Construct records in frame order without allocating a Series per row."""
+
+        positions = {column: position for position, column in enumerate(frame.columns)}
+
+        def value(row: tuple[object, ...], column: str) -> object:
+            position = positions.get(column)
+            return row[position] if position is not None else None
+
+        for row in frame.itertuples(index=False, name=None):
+            symbol = value(row, "symbol")
+            timestamp = value(row, "timestamp")
+            session_date = value(row, "session_date")
+            yield MemoryRecord(
+                record_id=f"{symbol}:{pd.Timestamp(timestamp).isoformat()}",
+                subject=str(symbol),
+                observed_at=pd.Timestamp(timestamp).to_pydatetime(),
+                session_key=str(session_date),
+                features={
+                    name: _number(value(row, name))
+                    for name in MEMORY_FEATURE_COLUMNS
+                },
+                context={
+                    "minute_of_session": int(value(row, "minute_of_session"))
+                },
+                payload={
+                    key: number
+                    for key in (
+                        "close",
+                        "vwap",
+                        "opening_range_high",
+                        "opening_range_low",
+                    )
+                    if (number := _number(value(row, key))) is not None
+                },
+            )
 
     @staticmethod
     def _record(row: pd.Series) -> MemoryRecord:

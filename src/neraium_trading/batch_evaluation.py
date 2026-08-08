@@ -82,6 +82,11 @@ class BatchRetrievalEvaluator:
         overall = _ScopeAccumulator()
         by_symbol = {symbol: _ScopeAccumulator() for symbol in normalized_symbols}
         errors: list[dict[str, str]] = []
+        session_evaluate = getattr(
+            self.evaluator,
+            "evaluate_for_batch",
+            self.evaluator.evaluate,
+        )
 
         for symbol in normalized_symbols:
             symbol_scope = by_symbol[symbol]
@@ -89,7 +94,7 @@ class BatchRetrievalEvaluator:
                 overall.sessions_attempted += 1
                 symbol_scope.sessions_attempted += 1
                 try:
-                    report = self.evaluator.evaluate(symbol, session_date, step=sampling_step)
+                    report = session_evaluate(symbol, session_date, step=sampling_step)
                 except Exception as exc:  # A batch must preserve failures and continue other pairs.
                     errors.append(
                         {

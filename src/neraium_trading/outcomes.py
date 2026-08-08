@@ -35,7 +35,14 @@ class HistoricalOutcomeCalculator:
     cannot influence retrieval.
     """
 
-    def __init__(self, features: pd.DataFrame, windows: Iterable[int] = (5, 15, 30, 60)) -> None:
+    def __init__(
+        self,
+        features: pd.DataFrame,
+        windows: Iterable[int] = (5, 15, 30, 60),
+        *,
+        features_are_sorted: bool = False,
+        session_bounds: dict[tuple[str, str], tuple[int, int]] | None = None,
+    ) -> None:
         outcome_columns = [
             column
             for column in (
@@ -51,12 +58,33 @@ class HistoricalOutcomeCalculator:
             )
             if column in features.columns
         ]
-        self.features = features.loc[:, outcome_columns].sort_values(
-            ["symbol", "timestamp"], kind="stable"
-        ).reset_index(drop=True)
+        outcome_features = features.loc[:, outcome_columns]
+        self.features = (
+            outcome_features.reset_index(drop=True)
+            if features_are_sorted
+            else outcome_features.sort_values(
+                ["symbol", "timestamp"], kind="stable"
+            ).reset_index(drop=True)
+        )
+        for column in (
+            "close",
+            "high",
+            "low",
+            "vwap",
+            "opening_range_high",
+            "opening_range_low",
+        ):
+            if column in self.features and not pd.api.types.is_numeric_dtype(
+                self.features[column]
+            ):
+                self.features[column] = pd.to_numeric(
+                    self.features[column], errors="coerce"
+                )
         self.windows = tuple(int(window) for window in windows)
         self.calendar = USEquityCalendar()
-        self._session_bounds = _session_bounds(self.features)
+        self._session_bounds = session_bounds or _session_bounds(self.features)
+        self._session_position_cache: dict[tuple[str, str], dict[int, int]] = {}
+        self._expected_minutes_cache: dict[str, pd.DatetimeIndex] = {}
         self._outcome_cache: dict[str, dict[str, Any]] = {}
 
     def for_match(self, match: MemoryMatch) -> dict[str, Any]:
@@ -64,13 +92,14 @@ class HistoricalOutcomeCalculator:
         if cached is not None:
             return cached
         timestamp = pd.Timestamp(match.record.observed_at)
-        symbol_frame = self._session(match.record.subject, match.record.session_key)
-        positions = np.flatnonzero(symbol_frame["timestamp"].eq(timestamp).to_numpy())
-        if positions.size == 0:
+        symbol = match.record.subject
+        session_key = str(match.record.session_key)
+        symbol_frame = self._session(symbol, session_key)
+        position = self._position(symbol, session_key, timestamp, symbol_frame)
+        if position is None:
             result = {"status": "unavailable", "windows": {}, "reason": "Matched bar was not found."}
             self._outcome_cache[match.record.record_id] = result
             return result
-        position = int(positions[0])
         current = symbol_frame.iloc[position]
         windows: dict[str, dict[str, Any]] = {}
         for minutes in self.windows:
@@ -88,6 +117,23 @@ class HistoricalOutcomeCalculator:
             return self.features.iloc[0:0]
         start, end = bounds
         return self.features.iloc[start:end]
+
+    def _position(
+        self,
+        symbol: str,
+        session_key: str,
+        timestamp: pd.Timestamp,
+        frame: pd.DataFrame,
+    ) -> int | None:
+        key = (symbol, session_key)
+        positions = self._session_position_cache.get(key)
+        if positions is None:
+            positions = {
+                pd.Timestamp(value).value: position
+                for position, value in enumerate(frame["timestamp"])
+            }
+            self._session_position_cache[key] = positions
+        return positions.get(timestamp.value)
 
     def _fixed_window(
         self,
@@ -129,7 +175,11 @@ class HistoricalOutcomeCalculator:
         )
 
     def _remainder(self, frame: pd.DataFrame, position: int, current: pd.Series) -> OutcomeWindow:
-        expected_session = self.calendar.expected_minutes(str(current["session_date"]))
+        session_key = str(current["session_date"])
+        expected_session = self._expected_minutes_cache.get(session_key)
+        if expected_session is None:
+            expected_session = self.calendar.expected_minutes(session_key)
+            self._expected_minutes_cache[session_key] = expected_session
         expected_timestamps = expected_session[
             expected_session > pd.Timestamp(current["timestamp"])
         ]
@@ -611,7 +661,12 @@ def _path_coverage(
 def _complete_numeric_path(frame: pd.DataFrame, column: str) -> bool:
     if column not in frame.columns or frame.empty:
         return False
-    values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float)
+    series = frame[column]
+    values = (
+        series.to_numpy(dtype=float, copy=False)
+        if pd.api.types.is_numeric_dtype(series)
+        else pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    )
     return bool(np.isfinite(values).all())
 
 

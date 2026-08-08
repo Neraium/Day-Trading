@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .config import TradingConfig
@@ -26,18 +27,26 @@ class HistoricalReplayEngine:
         historical_data_quality: str = "unknown",
     ) -> None:
         self.features = features.sort_values(["symbol", "timestamp"], kind="stable").reset_index(drop=True)
+        self._session_bounds = _session_bounds(self.features)
+        self._dates_by_symbol: dict[str, list[str]] = {}
+        for symbol, session_date in self._session_bounds:
+            self._dates_by_symbol.setdefault(symbol, []).append(session_date)
         self.memory = memory
         self.config = config
         self.dataset_id = dataset_id
         self.source_is_synthetic = source_is_synthetic
         self.historical_data_quality = historical_data_quality
         self.state_builder = MarketStateBuilder()
-        self.outcomes = HistoricalOutcomeCalculator(features, config.outcome_windows)
+        self.outcomes = HistoricalOutcomeCalculator(
+            self.features,
+            config.outcome_windows,
+            features_are_sorted=True,
+            session_bounds=self._session_bounds,
+        )
         self.evidence = MarketEvidencePackageFactory()
 
     def dates(self, symbol: str) -> list[str]:
-        rows = self.features[self.features["symbol"] == symbol.upper()]
-        return sorted(rows["session_date"].dropna().astype(str).unique().tolist())
+        return list(self._dates_by_symbol.get(symbol.upper(), ()))
 
     def snapshot(self, symbol: str, session_date: str, index: int) -> ReplaySnapshot:
         symbol = symbol.upper()
@@ -111,10 +120,10 @@ class HistoricalReplayEngine:
         return items
 
     def _session(self, symbol: str, session_date: str) -> pd.DataFrame:
-        return self.features[
-            (self.features["symbol"] == symbol)
-            & (self.features["session_date"] == session_date)
-        ].sort_values("timestamp", kind="stable").reset_index(drop=True)
+        bounds = self._session_bounds.get((symbol, session_date))
+        if bounds is None:
+            return self.features.iloc[0:0]
+        return self.features.iloc[bounds[0] : bounds[1]]
 
     def _state_from_session(
         self,
@@ -165,4 +174,20 @@ def _serialize_match(match: Any, outcome: dict[str, Any]) -> dict[str, Any]:
         "components": [component.model_dump(mode="json") for component in match.components],
         "historical_outcomes": outcome,
         "non_causal_note": "This is a historical observation, not a prediction or trade instruction.",
+    }
+
+
+def _session_bounds(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[int, int]]:
+    if frame.empty:
+        return {}
+    symbols = frame["symbol"].to_numpy(copy=False)
+    sessions = frame["session_date"].to_numpy(copy=False)
+    changes = np.empty(len(frame), dtype=bool)
+    changes[0] = True
+    changes[1:] = (symbols[1:] != symbols[:-1]) | (sessions[1:] != sessions[:-1])
+    starts = np.flatnonzero(changes)
+    ends = np.append(starts[1:], len(frame))
+    return {
+        (str(symbols[start]), str(sessions[start])): (int(start), int(end))
+        for start, end in zip(starts, ends, strict=True)
     }

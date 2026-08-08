@@ -49,8 +49,34 @@ class RetrievalEvaluator:
     ) -> None:
         self.replay = replay
         self.random_seed = int(random_seed)
+        self._calendar = USEquityCalendar()
+        self._outcome_opportunity_cache: dict[str, frozenset[str]] = {}
+        self._official_minutes_cache: dict[str, pd.DatetimeIndex] = {}
 
     def evaluate(self, symbol: str, session_date: str, *, step: int = 15) -> dict[str, Any]:
+        """Return the unchanged, detailed single-session diagnostic."""
+
+        return self._evaluate(symbol, session_date, step=step, compact=False)
+
+    def evaluate_for_batch(
+        self,
+        symbol: str,
+        session_date: str,
+        *,
+        step: int = 15,
+    ) -> dict[str, Any]:
+        """Return only fields consumed by batch aggregation."""
+
+        return self._evaluate(symbol, session_date, step=step, compact=True)
+
+    def _evaluate(
+        self,
+        symbol: str,
+        session_date: str,
+        *,
+        step: int,
+        compact: bool,
+    ) -> dict[str, Any]:
         symbol = symbol.upper()
         session = self.replay._session(symbol, session_date)
         if session.empty:
@@ -62,57 +88,71 @@ class RetrievalEvaluator:
         session_retrieved_outcomes: list[dict[str, Any]] = []
         session_control_outcomes: list[dict[str, Any] | None] = []
         session_control_selections: list[OutcomeControlSelection] = []
-        calendar = USEquityCalendar()
 
         for index in range(0, len(session), sampling_step):
-            state = self.replay.state_at(symbol, session_date, index)
-            diagnostic = self.replay.memory.diagnostic_retrieval(
-                state,
-                limit=RETRIEVED_NEIGHBORHOOD_SIZE,
-            )
+            _, state = self.replay._state_from_session(session, index)
+            if compact:
+                retrieval = self.replay.memory.retrieve(
+                    state,
+                    limit=RETRIEVED_NEIGHBORHOOD_SIZE,
+                )
+                candidates = self.replay.memory.repository.candidates_for(state)
+                diagnostic = None
+            else:
+                diagnostic = self.replay.memory.diagnostic_retrieval(
+                    state,
+                    limit=RETRIEVED_NEIGHBORHOOD_SIZE,
+                )
+                retrieval = diagnostic.retrieval
+                candidates = diagnostic.candidates
             _assert_causal_candidate_universe(
-                diagnostic.candidates,
+                candidates,
                 state=state,
                 session_start=session_start,
             )
-            if diagnostic.retrieval.eligible_count != len(diagnostic.candidates):
+            if retrieval.eligible_count != len(candidates):
                 raise ValueError(
                     "production candidate repository returned records outside the similarity engine's "
                     "eligible universe"
                 )
 
-            retrieved = diagnostic.retrieval.matches
-            retrieved_ids = {match.record.record_id for match in retrieved}
-            retrieved_similarities = _similarities(retrieved)
-            all_candidate_similarities = _similarities(diagnostic.comparable_matches)
+            retrieved = retrieval.matches
+            if not compact:
+                assert diagnostic is not None
+                retrieved_ids = {match.record.record_id for match in retrieved}
+                retrieved_similarities = _similarities(retrieved)
+                all_candidate_similarities = _similarities(diagnostic.comparable_matches)
 
-            random_records = _deterministic_random_baseline(
-                diagnostic.candidates,
-                size=RETRIEVED_NEIGHBORHOOD_SIZE,
-                seed=self.random_seed,
-                state=state,
-            )
-            comparable_by_id = {
-                match.record.record_id: match for match in diagnostic.comparable_matches
-            }
-            random_matches = [
-                comparable_by_id.get(record.record_id)
-                or self.replay.memory.similarity.compare(diagnostic.query, record)
-                for record in random_records
-            ]
-            random_similarities = _similarities(random_matches)
+                random_records = _deterministic_random_baseline(
+                    diagnostic.candidates,
+                    size=RETRIEVED_NEIGHBORHOOD_SIZE,
+                    seed=self.random_seed,
+                    state=state,
+                )
+                comparable_by_id = {
+                    match.record.record_id: match for match in diagnostic.comparable_matches
+                }
+                random_matches = [
+                    comparable_by_id.get(record.record_id)
+                    or self.replay.memory.similarity.compare(diagnostic.query, record)
+                    for record in random_records
+                ]
+                random_similarities = _similarities(random_matches)
 
             outcome_control_selections = _deterministic_outcome_controls(
                 retrieved,
-                diagnostic.candidates,
+                candidates,
                 seed=self.random_seed,
                 state=state,
                 session_start=session_start,
-                calendar=calendar,
+                calendar=self._calendar,
+                opportunity_cache=self._outcome_opportunity_cache,
+                official_minutes_cache=self._official_minutes_cache,
             )
 
-            # Outcomes are read only after production retrieval, its unchanged random
-            # similarity baseline, and the metadata-only outcome control are finalized.
+            # Outcomes are read only after production retrieval and the metadata-only
+            # outcome control are finalized. Detailed reports also finalize their
+            # unchanged random similarity baseline before this point.
             # They never participate in production eligibility, scoring, or ranking.
             retrieved_outcomes = [
                 self.replay.outcomes.for_match(match) for match in retrieved
@@ -134,6 +174,21 @@ class RetrievalEvaluator:
             retrieved_outcome_summary = summarize_outcomes(retrieved_outcomes)
             session_retrieved_outcomes.extend(retrieved_outcomes)
             session_control_outcomes.extend(control_outcomes)
+            if compact:
+                observations.append(
+                    {
+                        "outcome_discrimination": {"horizons": outcome_discrimination},
+                        "directional_consensus": {
+                            horizon: _directional_consensus(
+                                retrieved_outcome_summary.get(horizon, {}),
+                                retrieved_match_count=len(retrieved),
+                            )
+                            for horizon in OUTCOME_HORIZONS
+                        },
+                    }
+                )
+                continue
+
             session_control_selections.extend(outcome_control_selections)
 
             retrieved_mean = _mean(retrieved_similarities)
@@ -219,6 +274,17 @@ class RetrievalEvaluator:
             )
             previous_ids = retrieved_ids
 
+        session_outcome_horizons = compare_outcome_groups(
+            session_retrieved_outcomes,
+            session_control_outcomes,
+        )
+        if compact:
+            return {
+                "session_summary": {
+                    "outcome_discrimination": {"horizons": session_outcome_horizons}
+                },
+                "observations": observations,
+            }
         distributions = {
             metric: _distribution(
                 [observation[metric] for observation in observations]
@@ -229,10 +295,6 @@ class RetrievalEvaluator:
             metric: distribution["mean"]
             for metric, distribution in distributions.items()
         }
-        session_outcome_horizons = compare_outcome_groups(
-            session_retrieved_outcomes,
-            session_control_outcomes,
-        )
         timestamp_outcome_differences = {
             horizon: {
                 metric: _distribution(
@@ -333,6 +395,8 @@ def _deterministic_outcome_controls(
     state: MarketBehavioralState,
     session_start: pd.Timestamp,
     calendar: USEquityCalendar,
+    opportunity_cache: dict[str, frozenset[str]] | None = None,
+    official_minutes_cache: dict[str, pd.DatetimeIndex] | None = None,
 ) -> list[OutcomeControlSelection]:
     """Pair retrieved states with deterministic session-time matched controls.
 
@@ -351,13 +415,17 @@ def _deterministic_outcome_controls(
     ]
     used_ids: set[str] = set()
     selections: list[OutcomeControlSelection] = []
-    opportunity_cache: dict[str, frozenset[str]] = {}
+    cached_opportunities = opportunity_cache if opportunity_cache is not None else {}
 
     def opportunities(record: MemoryRecord) -> frozenset[str]:
-        cached = opportunity_cache.get(record.record_id)
+        cached = cached_opportunities.get(record.record_id)
         if cached is None:
-            cached = _official_horizon_opportunities(record, calendar)
-            opportunity_cache[record.record_id] = cached
+            cached = _official_horizon_opportunities(
+                record,
+                calendar,
+                official_minutes_cache=official_minutes_cache,
+            )
+            cached_opportunities[record.record_id] = cached
         return cached
 
     for position, match in enumerate(retrieved, start=1):
@@ -432,11 +500,22 @@ def _deterministic_outcome_controls(
 def _official_horizon_opportunities(
     record: MemoryRecord,
     calendar: USEquityCalendar,
+    *,
+    official_minutes_cache: dict[str, pd.DatetimeIndex] | None = None,
 ) -> frozenset[str]:
     if not record.session_key:
         return frozenset()
     timestamp = _as_utc_timestamp(record.observed_at)
-    official_minutes = calendar.expected_minutes(str(record.session_key))
+    session_key = str(record.session_key)
+    official_minutes = (
+        official_minutes_cache.get(session_key)
+        if official_minutes_cache is not None
+        else None
+    )
+    if official_minutes is None:
+        official_minutes = calendar.expected_minutes(session_key)
+        if official_minutes_cache is not None:
+            official_minutes_cache[session_key] = official_minutes
     opportunities = {
         horizon
         for horizon in OUTCOME_HORIZONS
